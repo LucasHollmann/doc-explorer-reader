@@ -1186,3 +1186,145 @@
   opacity: 0.35;
   cursor: default;
 }
+
+.bulk-rename-mode-toggle {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.bulk-rename-mode-toggle button {
+  padding: 0.3rem 0.7rem;
+  background: var(--hover-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.bulk-rename-mode-toggle button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--panel-bg);
+}
+
+.bulk-rename-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.bulk-rename-ops-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.bulk-rename-op-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.4rem;
+  background: var(--hover-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.bulk-rename-op-badge {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+}
+
+.bulk-rename-op-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.bulk-rename-op-field-grow {
+  flex: 1;
+  min-width: 140px;
+}
+
+.bulk-rename-op-field input {
+  padding: 0.3rem 0.4rem;
+  background: var(--panel-bg);
+  color: var(--text);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 0.8rem;
+}
+
+.bulk-rename-op-field input[type="number"] {
+  width: 4.5rem;
+}
+
+.bulk-rename-op-flags {
+  width: 4rem;
+}
+
+.bulk-rename-op-actions {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.bulk-rename-op-actions button {
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.bulk-rename-op-actions button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.bulk-rename-op-actions button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.bulk-rename-op-remove:hover {
+  border-color: #e05252;
+  color: #e05252;
+}
+
+.bulk-rename-ops-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.bulk-rename-ops-add button {
+  padding: 0.3rem 0.6rem;
+  background: var(--hover-bg);
+  color: var(--text);
+  border: 1px dashed var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.bulk-rename-ops-add button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}

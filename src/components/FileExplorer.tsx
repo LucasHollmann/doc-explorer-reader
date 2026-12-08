@@ -220,6 +220,41 @@ type UndoAction =
   | { type: "rename" | "move"; items: { from: string; to: string }[] }
   | { type: "copy"; paths: string[] };
 
+type BulkRenameMode = "pattern" | "advanced";
+
+type BulkRemoveOp = { id: string; type: "remove"; from: number; to: number };
+type BulkInsertOp = { id: string; type: "insert"; at: number; text: string };
+type BulkRegexOp = {
+  id: string;
+  type: "regex";
+  pattern: string;
+  flags: string;
+  replacement: string;
+};
+type BulkRenameOp = BulkRemoveOp | BulkInsertOp | BulkRegexOp;
+
+function applyBulkRenameOps(base: string, ops: BulkRenameOp[]): string {
+  let result = base;
+  for (const op of ops) {
+    if (op.type === "remove") {
+      const from = Math.max(0, Math.min(op.from, result.length));
+      const to = Math.max(from, Math.min(op.to, result.length));
+      result = result.slice(0, from) + result.slice(to);
+    } else if (op.type === "insert") {
+      const at = Math.max(0, Math.min(op.at, result.length));
+      result = result.slice(0, at) + op.text + result.slice(at);
+    } else if (op.pattern) {
+      try {
+        const flags = op.flags.replace(/g/g, "") + "g";
+        result = result.replace(new RegExp(op.pattern, flags), op.replacement);
+      } catch {
+        // invalid regex pattern: leave result untouched
+      }
+    }
+  }
+  return result;
+}
+
 type ExplorerTabProps = {
   active: boolean;
   initialPath: string;
@@ -321,8 +356,10 @@ function ExplorerTab({
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ paths: string[] } | null>(null);
   const [bulkRenameEntries, setBulkRenameEntries] = useState<DirEntryInfo[] | null>(null);
+  const [bulkMode, setBulkMode] = useState<BulkRenameMode>("pattern");
   const [bulkPattern, setBulkPattern] = useState("");
   const [bulkStartNumber, setBulkStartNumber] = useState(1);
+  const [bulkOps, setBulkOps] = useState<BulkRenameOp[]>([]);
   const [bulkOverrides, setBulkOverrides] = useState<Record<string, string>>({});
   const [bulkSaving, setBulkSaving] = useState(false);
   const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
@@ -634,7 +671,7 @@ function ExplorerTab({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bulkRenameEntries, bulkPattern, bulkStartNumber, bulkOverrides]);
+  }, [bulkRenameEntries, bulkMode, bulkPattern, bulkStartNumber, bulkOps, bulkOverrides]);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -1088,13 +1125,16 @@ function ExplorerTab({
     const targets = flatOrder.filter((entry) => paths.includes(entry.path));
     if (targets.length < 2) return;
     setBulkRenameEntries(targets);
+    setBulkMode("pattern");
     setBulkPattern("");
     setBulkStartNumber(1);
+    setBulkOps([]);
     setBulkOverrides({});
   }
 
   function cancelBulkRenaming() {
     setBulkRenameEntries(null);
+    setBulkOps([]);
     setBulkOverrides({});
   }
 
@@ -1108,8 +1148,61 @@ function ExplorerTab({
     return `${base}${ext}`;
   }
 
+  function bulkAdvancedNameFor(entry: DirEntryInfo): string {
+    const dot = entry.is_dir ? -1 : entry.name.lastIndexOf(".");
+    const ext = dot > 0 ? entry.name.slice(dot) : "";
+    const base = dot > 0 ? entry.name.slice(0, dot) : entry.name;
+    return `${applyBulkRenameOps(base, bulkOps)}${ext}`;
+  }
+
   function bulkNameFor(entry: DirEntryInfo, index: number): string {
-    return bulkOverrides[entry.path] ?? bulkPatternNameFor(entry, index);
+    if (bulkOverrides[entry.path] !== undefined) return bulkOverrides[entry.path];
+    return bulkMode === "advanced" ? bulkAdvancedNameFor(entry) : bulkPatternNameFor(entry, index);
+  }
+
+  function addBulkOp(type: BulkRenameOp["type"]) {
+    const id = crypto.randomUUID();
+    setBulkOps((prev) => [
+      ...prev,
+      type === "remove"
+        ? { id, type: "remove", from: 0, to: 0 }
+        : type === "insert"
+          ? { id, type: "insert", at: 0, text: "" }
+          : { id, type: "regex", pattern: "", flags: "", replacement: "" },
+    ]);
+  }
+
+  function removeBulkOp(id: string) {
+    setBulkOps((prev) => prev.filter((op) => op.id !== id));
+  }
+
+  function moveBulkOp(id: string, direction: -1 | 1) {
+    setBulkOps((prev) => {
+      const idx = prev.findIndex((op) => op.id === id);
+      const target = idx + direction;
+      if (idx === -1 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  }
+
+  function updateBulkRemoveOp(id: string, patch: Partial<Omit<BulkRemoveOp, "id" | "type">>) {
+    setBulkOps((prev) =>
+      prev.map((op) => (op.id === id && op.type === "remove" ? { ...op, ...patch } : op)),
+    );
+  }
+
+  function updateBulkInsertOp(id: string, patch: Partial<Omit<BulkInsertOp, "id" | "type">>) {
+    setBulkOps((prev) =>
+      prev.map((op) => (op.id === id && op.type === "insert" ? { ...op, ...patch } : op)),
+    );
+  }
+
+  function updateBulkRegexOp(id: string, patch: Partial<Omit<BulkRegexOp, "id" | "type">>) {
+    setBulkOps((prev) =>
+      prev.map((op) => (op.id === id && op.type === "regex" ? { ...op, ...patch } : op)),
+    );
   }
 
   function isBulkRenameValid(): boolean {
@@ -1136,6 +1229,7 @@ function ExplorerTab({
     if (renamedItems.length > 0) pushUndo({ type: "rename", items: renamedItems });
     setBulkSaving(false);
     setBulkRenameEntries(null);
+    setBulkOps([]);
     setBulkOverrides({});
     setSelectedPaths([]);
     refreshAllVisibleDirectories();
@@ -2013,6 +2107,14 @@ function ExplorerTab({
           >
             {currentPath && isPathFavorited(favorites, currentPath) ? "★" : "☆"}
           </button>
+          <button
+            className="icon-btn"
+            title={t("refreshFolder")}
+            onClick={refreshAllVisibleDirectories}
+            disabled={!currentPath}
+          >
+            🔄
+          </button>
           <button className="icon-btn" title={t("chooseFolder")} onClick={pickFolder}>
             📂
           </button>
@@ -2372,28 +2474,190 @@ function ExplorerTab({
         <div className="modal-backdrop">
           <div className="bulk-rename-modal">
             <h3>{t("renameMultiple")}</h3>
-            <div className="bulk-rename-pattern">
-              <label className="control">
-                <span className="control-label">{t("bulkRenameBaseName")}</span>
-                <input
-                  autoFocus
-                  type="text"
-                  placeholder="{n}"
-                  value={bulkPattern}
-                  onChange={(e) => setBulkPattern(e.currentTarget.value)}
-                />
-              </label>
-              <label className="control">
-                <span className="control-label">{t("bulkRenameStartNumber")}</span>
-                <input
-                  type="number"
-                  className="bulk-rename-number-input"
-                  value={bulkStartNumber}
-                  onChange={(e) => setBulkStartNumber(Number(e.currentTarget.value) || 1)}
-                />
-              </label>
+            <div className="bulk-rename-mode-toggle">
+              <button
+                type="button"
+                className={bulkMode === "pattern" ? "active" : ""}
+                onClick={() => setBulkMode("pattern")}
+              >
+                {t("bulkRenameModePattern")}
+              </button>
+              <button
+                type="button"
+                className={bulkMode === "advanced" ? "active" : ""}
+                onClick={() => setBulkMode("advanced")}
+              >
+                {t("bulkRenameModeAdvanced")}
+              </button>
             </div>
-            <p className="bulk-rename-hint">{t("bulkRenamePatternHint")}</p>
+            {bulkMode === "pattern" ? (
+              <>
+                <div className="bulk-rename-pattern">
+                  <label className="control">
+                    <span className="control-label">{t("bulkRenameBaseName")}</span>
+                    <input
+                      autoFocus
+                      type="text"
+                      placeholder="{n}"
+                      value={bulkPattern}
+                      onChange={(e) => setBulkPattern(e.currentTarget.value)}
+                    />
+                  </label>
+                  <label className="control">
+                    <span className="control-label">{t("bulkRenameStartNumber")}</span>
+                    <input
+                      type="number"
+                      className="bulk-rename-number-input"
+                      value={bulkStartNumber}
+                      onChange={(e) => setBulkStartNumber(Number(e.currentTarget.value) || 1)}
+                    />
+                  </label>
+                </div>
+                <p className="bulk-rename-hint">{t("bulkRenamePatternHint")}</p>
+              </>
+            ) : (
+              <div className="bulk-rename-advanced">
+                <p className="bulk-rename-hint">{t("bulkRenameAdvancedHint")}</p>
+                <ul className="bulk-rename-ops-list">
+                  {bulkOps.map((op, index) => (
+                    <li className="bulk-rename-op-row" key={op.id}>
+                      <span className="bulk-rename-op-badge">
+                        {op.type === "remove"
+                          ? t("bulkRenameAddRemove")
+                          : op.type === "insert"
+                            ? t("bulkRenameAddInsert")
+                            : t("bulkRenameAddRegex")}
+                      </span>
+                      {op.type === "remove" && (
+                        <>
+                          <label className="bulk-rename-op-field">
+                            <span>{t("bulkRenameRemoveFrom")}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={op.from}
+                              onChange={(e) =>
+                                updateBulkRemoveOp(op.id, { from: Number(e.currentTarget.value) || 0 })
+                              }
+                            />
+                          </label>
+                          <label className="bulk-rename-op-field">
+                            <span>{t("bulkRenameRemoveTo")}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={op.to}
+                              onChange={(e) =>
+                                updateBulkRemoveOp(op.id, { to: Number(e.currentTarget.value) || 0 })
+                              }
+                            />
+                          </label>
+                        </>
+                      )}
+                      {op.type === "insert" && (
+                        <>
+                          <label className="bulk-rename-op-field">
+                            <span>{t("bulkRenameInsertAt")}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={op.at}
+                              onChange={(e) =>
+                                updateBulkInsertOp(op.id, { at: Number(e.currentTarget.value) || 0 })
+                              }
+                            />
+                          </label>
+                          <label className="bulk-rename-op-field bulk-rename-op-field-grow">
+                            <span>{t("bulkRenameInsertText")}</span>
+                            <input
+                              type="text"
+                              value={op.text}
+                              onChange={(e) =>
+                                updateBulkInsertOp(op.id, { text: e.currentTarget.value })
+                              }
+                            />
+                          </label>
+                        </>
+                      )}
+                      {op.type === "regex" && (
+                        <>
+                          <label className="bulk-rename-op-field bulk-rename-op-field-grow">
+                            <span>{t("bulkRenameRegexPattern")}</span>
+                            <input
+                              type="text"
+                              value={op.pattern}
+                              onChange={(e) =>
+                                updateBulkRegexOp(op.id, { pattern: e.currentTarget.value })
+                              }
+                            />
+                          </label>
+                          <label className="bulk-rename-op-field">
+                            <span>{t("bulkRenameRegexFlags")}</span>
+                            <input
+                              type="text"
+                              className="bulk-rename-op-flags"
+                              placeholder="gi"
+                              value={op.flags}
+                              onChange={(e) =>
+                                updateBulkRegexOp(op.id, { flags: e.currentTarget.value })
+                              }
+                            />
+                          </label>
+                          <label className="bulk-rename-op-field bulk-rename-op-field-grow">
+                            <span>{t("bulkRenameRegexReplacement")}</span>
+                            <input
+                              type="text"
+                              placeholder={t("bulkRenameRegexReplacementPlaceholder")}
+                              value={op.replacement}
+                              onChange={(e) =>
+                                updateBulkRegexOp(op.id, { replacement: e.currentTarget.value })
+                              }
+                            />
+                          </label>
+                        </>
+                      )}
+                      <div className="bulk-rename-op-actions">
+                        <button
+                          type="button"
+                          title={t("bulkRenameMoveUp")}
+                          disabled={index === 0}
+                          onClick={() => moveBulkOp(op.id, -1)}
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          title={t("bulkRenameMoveDown")}
+                          disabled={index === bulkOps.length - 1}
+                          onClick={() => moveBulkOp(op.id, 1)}
+                        >
+                          ▼
+                        </button>
+                        <button
+                          type="button"
+                          className="bulk-rename-op-remove"
+                          title={t("bulkRenameRemoveOp")}
+                          onClick={() => removeBulkOp(op.id)}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <div className="bulk-rename-ops-add">
+                  <button type="button" onClick={() => addBulkOp("remove")}>
+                    + {t("bulkRenameAddRemove")}
+                  </button>
+                  <button type="button" onClick={() => addBulkOp("insert")}>
+                    + {t("bulkRenameAddInsert")}
+                  </button>
+                  <button type="button" onClick={() => addBulkOp("regex")}>
+                    + {t("bulkRenameAddRegex")}
+                  </button>
+                </div>
+              </div>
+            )}
             <ul className="bulk-rename-list">
               {bulkRenameEntries.map((entry, index) => {
                 const newName = bulkNameFor(entry, index);
