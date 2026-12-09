@@ -871,6 +871,17 @@ function ExplorerTab({
     setImagePreviewUrl(null);
   }
 
+  function closePreviewPanel() {
+    directorySummaryRequest.current += 1;
+    setSelectedFile(null);
+    setFileContent(null);
+    setEditedContent("");
+    clearPdfPreview();
+    clearAudioPreview();
+    clearVideoPreview();
+    clearImagePreview();
+  }
+
   useEffect(() => {
     return () => {
       if (pdfPreviewUrlRef.current) {
@@ -1801,8 +1812,10 @@ function ExplorerTab({
             selectionAnchorRef.current = entry.path;
             if (previewFullscreen && canPreviewEntry(entry)) {
               void openEntryInView(entry);
-            } else {
+            } else if (entry.is_dir || canPreviewEntry(entry)) {
               openEntry(entry);
+            } else {
+              closePreviewPanel();
             }
           }}
           onDoubleClick={() => {
@@ -2529,15 +2542,8 @@ function ExplorerTab({
           <button
             className="overlay-close"
             onClick={() => {
-              directorySummaryRequest.current += 1;
               setSelectedPaths([]);
-              setSelectedFile(null);
-              setFileContent(null);
-              setEditedContent("");
-              clearPdfPreview();
-              clearAudioPreview();
-              clearVideoPreview();
-              clearImagePreview();
+              closePreviewPanel();
             }}
             aria-label="Close preview"
           >
