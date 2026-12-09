@@ -29,6 +29,7 @@ import {
   type FileColors,
 } from "./fileColors";
 import { getLastOpened, recordLastOpened } from "./lastOpened";
+import { renderMarkdown } from "./markdown";
 import { getMediaProgress, setMediaProgress } from "./mediaProgress";
 import {
   addFavoriteFolder,
@@ -163,8 +164,26 @@ function extensionOf(name: string): string {
   return idx === -1 ? "" : name.slice(idx + 1).toLowerCase();
 }
 
+function isMarkdownExtension(ext: string): boolean {
+  return ext === "md" || ext === "markdown";
+}
+
+type PreviewKind = "pdf" | "audio" | "video" | "image" | "text" | null;
+
+function previewKindFor(entry: DirEntryInfo): PreviewKind {
+  if (entry.is_dir) return null;
+  const ext = extensionOf(entry.name);
+  if (ext === "pdf") return "pdf";
+  const category = categoryOf(false, ext);
+  if (category === "audio") return "audio";
+  if (category === "video") return "video";
+  if (category === "image") return "image";
+  if (category === "text" || category === "code") return "text";
+  return null;
+}
+
 function canPreviewEntry(entry: DirEntryInfo): boolean {
-  return !entry.is_dir;
+  return previewKindFor(entry) !== null;
 }
 
 function basenameOf(path: string): string {
@@ -296,6 +315,7 @@ function ExplorerTab({
   const [fileContent, setFileContent] = useState<string | null>(null);
   const [editedContent, setEditedContent] = useState("");
   const [savingText, setSavingText] = useState(false);
+  const [mdViewMode, setMdViewMode] = useState<"edit" | "split" | "preview">("split");
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const pdfPreviewUrlRef = useRef<string | null>(null);
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
@@ -499,17 +519,27 @@ function ExplorerTab({
     parentPath: string | undefined,
   ): ContextMenuItem[] {
     const items: ContextMenuItem[] = [];
-    if (canPreviewEntry(entry)) {
+    const previewable = canPreviewEntry(entry);
+    if (previewable) {
       items.push({ label: t("viewFile"), onClick: () => void openEntryInView(entry) });
+      items.push({
+        label: t("openInNewTab"),
+        onClick: () => onOpenInNewTab(parentPath ?? currentPath ?? "", entry.path),
+      });
+      items.push({
+        label: t("openExternally"),
+        onClick: () => void openFilesExternally(colorPaths),
+      });
+    } else {
+      items.push({
+        label: t("openExternally"),
+        onClick: () => void openFilesExternally(colorPaths),
+      });
+      items.push({
+        label: t("openInNewTab"),
+        onClick: () => onOpenInNewTab(parentPath ?? currentPath ?? "", entry.path),
+      });
     }
-    items.push({
-      label: t("openInNewTab"),
-      onClick: () => onOpenInNewTab(parentPath ?? currentPath ?? "", entry.path),
-    });
-    items.push({
-      label: t("openExternally"),
-      onClick: () => void openFilesExternally(colorPaths),
-    });
     if (colorPaths.length === 1 && parentPath) {
       items.push({ label: t("rename"), onClick: () => startRenaming(entry) });
     } else if (colorPaths.length > 1) {
@@ -992,6 +1022,7 @@ function ExplorerTab({
     setSelectedFile(entry);
     setFileContent(null);
     setEditedContent("");
+    setMdViewMode("split");
     const ext = extensionOf(entry.name);
     const category = categoryOf(false, ext);
     clearPdfPreview();
@@ -1050,6 +1081,10 @@ function ExplorerTab({
       } catch (e) {
         setError(String(e));
       }
+      return;
+    }
+
+    if (category !== "text" && category !== "code") {
       return;
     }
 
@@ -1775,6 +1810,8 @@ function ExplorerTab({
               void loadDirectory(entry.path);
             } else if (!previewFullscreen && canPreviewEntry(entry)) {
               void openEntryInView(entry);
+            } else if (!previewFullscreen) {
+              void openFilesExternally([entry.path]);
             }
           }}
           onMouseDown={(e) => {
@@ -1946,11 +1983,78 @@ function ExplorerTab({
         <>
           <h3>{selectedFile.name}</h3>
           <p className="hint">{t("noPreviewHint")}</p>
+          {!canPreviewEntry(selectedFile) && (
+            <button
+              type="button"
+              className="primary open-default-btn"
+              onClick={() => void openFilesExternally([selectedFile.path])}
+            >
+              {t("openExternally")}
+            </button>
+          )}
         </>
       );
     }
 
     const isDirty = editedContent !== fileContent;
+    const isMarkdown = isMarkdownExtension(extensionOf(selectedFile.name));
+
+    if (isMarkdown) {
+      return (
+        <>
+          <h3>{selectedFile.name}</h3>
+          <div className="text-edit-toolbar">
+            <div className="md-view-toggle">
+              <button
+                type="button"
+                className={mdViewMode === "edit" ? "primary" : ""}
+                onClick={() => setMdViewMode("edit")}
+              >
+                {t("mdEditOnly")}
+              </button>
+              <button
+                type="button"
+                className={mdViewMode === "split" ? "primary" : ""}
+                onClick={() => setMdViewMode("split")}
+              >
+                {t("mdSplit")}
+              </button>
+              <button
+                type="button"
+                className={mdViewMode === "preview" ? "primary" : ""}
+                onClick={() => setMdViewMode("preview")}
+              >
+                {t("mdPreviewOnly")}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="primary"
+              onClick={saveTextEdits}
+              disabled={!isDirty || savingText}
+            >
+              {savingText ? t("saving") : t("saveEdit")}
+            </button>
+          </div>
+          <div className={`md-editor md-editor-${mdViewMode}`}>
+            {mdViewMode !== "preview" && (
+              <textarea
+                className="text-edit-textarea md-editor-source"
+                value={editedContent}
+                onChange={(e) => setEditedContent(e.currentTarget.value)}
+              />
+            )}
+            {mdViewMode !== "edit" && (
+              <div
+                className="markdown-preview md-editor-rendered"
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(editedContent) }}
+              />
+            )}
+          </div>
+        </>
+      );
+    }
+
     return (
       <>
         <h3>{selectedFile.name}</h3>
@@ -2018,6 +2122,63 @@ function ExplorerTab({
     }
     if (fileContent !== null) {
       const isDirty = editedContent !== fileContent;
+      const isMarkdown = selectedFile ? isMarkdownExtension(extensionOf(selectedFile.name)) : false;
+
+      if (isMarkdown) {
+        return (
+          <div className="preview-fullscreen-text-wrap">
+            <div className="text-edit-toolbar preview-fullscreen-text-toolbar">
+              <div className="md-view-toggle">
+                <button
+                  type="button"
+                  className={mdViewMode === "edit" ? "primary" : ""}
+                  onClick={() => setMdViewMode("edit")}
+                >
+                  {t("mdEditOnly")}
+                </button>
+                <button
+                  type="button"
+                  className={mdViewMode === "split" ? "primary" : ""}
+                  onClick={() => setMdViewMode("split")}
+                >
+                  {t("mdSplit")}
+                </button>
+                <button
+                  type="button"
+                  className={mdViewMode === "preview" ? "primary" : ""}
+                  onClick={() => setMdViewMode("preview")}
+                >
+                  {t("mdPreviewOnly")}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="primary"
+                onClick={saveTextEdits}
+                disabled={!isDirty || savingText}
+              >
+                {savingText ? t("saving") : t("saveEdit")}
+              </button>
+            </div>
+            <div className={`md-editor md-editor-fullscreen md-editor-${mdViewMode}`}>
+              {mdViewMode !== "preview" && (
+                <textarea
+                  className="preview-fullscreen-textarea md-editor-source"
+                  value={editedContent}
+                  onChange={(e) => setEditedContent(e.currentTarget.value)}
+                />
+              )}
+              {mdViewMode !== "edit" && (
+                <div
+                  className="markdown-preview md-editor-rendered"
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(editedContent) }}
+                />
+              )}
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className="preview-fullscreen-text-wrap">
           <div className="text-edit-toolbar preview-fullscreen-text-toolbar">
