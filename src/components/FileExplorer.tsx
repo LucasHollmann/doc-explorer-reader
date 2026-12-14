@@ -73,11 +73,13 @@ type TypeFilter = "all" | "folders" | "files";
 type SortKey = "name" | "size" | "created" | "modified" | "type";
 type SortDir = "asc" | "desc";
 type GroupBy = "none" | "type";
+type FullscreenListSide = "left" | "right";
 
 const VIEW_MODES = ["list", "block"] as const;
 const SORT_KEYS = ["name", "size", "created", "modified", "type"] as const;
 const SORT_DIRS = ["asc", "desc"] as const;
 const GROUP_BYS = ["none", "type"] as const;
+const FULLSCREEN_LIST_SIDES = ["left", "right"] as const;
 const FAVORITE_FOLDER_DRAG_TYPE = "application/x-doc-explorer-favorite-folder";
 const FAVORITE_GROUP_DRAG_TYPE = "application/x-doc-explorer-favorite-group";
 const FILE_MOVE_DRAG_TYPE = "application/x-doc-explorer-move-entry";
@@ -367,6 +369,11 @@ type ExtractDialogState = {
   destinationDir: string;
 };
 
+type RenameFileDialogState = {
+  entry: DirEntryInfo;
+  name: string;
+};
+
 type BulkRemoveOp = { id: string; type: "remove"; from: number; to: number };
 type BulkInsertOp = { id: string; type: "insert"; at: number; text: string };
 type BulkRegexOp = {
@@ -459,6 +466,9 @@ function ExplorerTab({
   );
   const [fullscreenPanelWidth, setFullscreenPanelWidth] = useState(300);
   const [panelResizing, setPanelResizing] = useState(false);
+  const [fullscreenListSide, setFullscreenListSide] = useState<FullscreenListSide>(() =>
+    readEnumPreference("fullscreenListSide", FULLSCREEN_LIST_SIDES, "right"),
+  );
   const [directorySummary, setDirectorySummary] = useState<DirectorySummary | null>(null);
   const [directorySummaryLoading, setDirectorySummaryLoading] = useState(false);
   const [directorySummaryError, setDirectorySummaryError] = useState<string | null>(null);
@@ -498,9 +508,11 @@ function ExplorerTab({
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [entryRenameValue, setEntryRenameValue] = useState("");
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const fileOpen = selectedFile !== null && !selectedFile.is_dir;
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ paths: string[] } | null>(null);
   const [compressDialog, setCompressDialog] = useState<CompressDialogState | null>(null);
   const [extractDialog, setExtractDialog] = useState<ExtractDialogState | null>(null);
+  const [renameFileDialog, setRenameFileDialog] = useState<RenameFileDialogState | null>(null);
   const [bulkRenameEntries, setBulkRenameEntries] = useState<DirEntryInfo[] | null>(null);
   const [bulkMode, setBulkMode] = useState<BulkRenameMode>("pattern");
   const [bulkPattern, setBulkPattern] = useState("");
@@ -522,6 +534,10 @@ function ExplorerTab({
   useEffect(() => writeStorage("viewMode", viewMode), [viewMode]);
   useEffect(() => writeStorage("sortKey", sortKey), [sortKey]);
   useEffect(() => writeStorage("sortDir", sortDir), [sortDir]);
+  useEffect(
+    () => writeStorage("fullscreenListSide", fullscreenListSide),
+    [fullscreenListSide],
+  );
   useEffect(() => writeStorage("groupBy", groupBy), [groupBy]);
 
   function openContextMenu(e: ReactMouseEvent, items: ContextMenuItem[]) {
@@ -898,6 +914,22 @@ function ExplorerTab({
   }, [extractDialog]);
 
   useEffect(() => {
+    if (!renameFileDialog) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void confirmFileRename();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancelFileRenameDialog();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renameFileDialog]);
+
+  useEffect(() => {
     if (!bulkRenameEntries) return;
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Enter") {
@@ -923,6 +955,7 @@ function ExplorerTab({
         target?.isContentEditable;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
+        if (fileOpen) return;
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
@@ -949,7 +982,9 @@ function ExplorerTab({
         saveTextEditsRef.current();
       } else if (e.key === "F2" && !isTextInput) {
         e.preventDefault();
-        if (selectedPaths.length === 1 && currentPath) {
+        if (selectedFile && (selectedPaths.length === 0 || selectedPaths.includes(selectedFile.path))) {
+          setRenameFileDialog({ entry: selectedFile, name: selectedFile.name });
+        } else if (selectedPaths.length === 1 && currentPath) {
           const entry = flatOrder.find((item) => item.path === selectedPaths[0]);
           if (entry) startRenaming(entry);
         } else if (selectedPaths.length > 1) {
@@ -970,6 +1005,8 @@ function ExplorerTab({
         !deleteConfirmation &&
         !compressDialog &&
         !extractDialog &&
+        !renameFileDialog &&
+        !fileOpen &&
         currentPath &&
         /^[a-zA-Z0-9]$/.test(e.key)
       ) {
@@ -985,12 +1022,15 @@ function ExplorerTab({
     active,
     flatOrder,
     selectedPaths,
+    selectedFile,
     clipboard,
     undoStack,
     bulkRenameEntries,
     deleteConfirmation,
     compressDialog,
     extractDialog,
+    renameFileDialog,
+    fileOpen,
   ]);
 
   async function loadDirectory(
@@ -1200,7 +1240,8 @@ function ExplorerTab({
 
   function handlePanelResizeMove(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.buttons === 0) return;
-    const width = window.innerWidth - event.clientX;
+    const width =
+      fullscreenListSide === "left" ? event.clientX : window.innerWidth - event.clientX;
     setFullscreenPanelWidth(Math.min(600, Math.max(220, width)));
   }
 
@@ -1359,6 +1400,33 @@ function ExplorerTab({
       refreshAllVisibleDirectories();
       if (selectedFile?.path === entry.path) {
         setSelectedPaths([newPath]);
+        setSelectedFile({ ...entry, name: trimmed, path: newPath });
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function cancelFileRenameDialog() {
+    setRenameFileDialog(null);
+  }
+
+  async function confirmFileRename() {
+    if (!renameFileDialog) return;
+    const { entry } = renameFileDialog;
+    const trimmed = renameFileDialog.name.trim();
+    setRenameFileDialog(null);
+    if (!trimmed || trimmed === entry.name) return;
+    const parentPath = parentPathOf(entry.path);
+    if (!parentPath) return;
+    const newPath = joinPath(parentPath, trimmed);
+    try {
+      await rename(entry.path, newPath);
+      pushUndo({ type: "rename", items: [{ from: entry.path, to: newPath }] });
+      refreshAllVisibleDirectories();
+      if (selectedFile?.path === entry.path) {
+        setSelectedPaths([newPath]);
+        setSelectedFile({ ...entry, name: trimmed, path: newPath });
       }
     } catch (e) {
       setError(String(e));
@@ -2094,6 +2162,7 @@ function ExplorerTab({
             if (previewFullscreen && e.detail > 1) return;
             setSelectedPaths([entry.path]);
             selectionAnchorRef.current = entry.path;
+            if (selectedFile?.path === entry.path) return;
             if (previewFullscreen && canPreviewEntry(entry)) {
               void openEntryInView(entry);
             } else if (entry.is_dir || canPreviewEntry(entry)) {
@@ -2220,13 +2289,69 @@ function ExplorerTab({
     );
   }
 
+  function renderFileListHeader() {
+    return (
+      <div className="file-list-header tree-entry-row">
+        <span className="tree-toggle-spacer" />
+        <span className="icon" aria-hidden="true" />
+        <span className="name">
+          <button className="column-sort" onClick={() => sortBy("name")}>
+            {t("columnName")}
+            {sortKey === "name" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+          </button>
+        </span>
+        <span className="meta meta-pages">{t("columnPages")}</span>
+        <span className="meta meta-duration">{t("columnDuration")}</span>
+        <span className="meta meta-size">
+          <button className="column-sort" onClick={() => sortBy("size")}>
+            {t("columnSize")}
+            {sortKey === "size" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+          </button>
+        </span>
+        <span className="meta meta-date">
+          <button className="column-sort" onClick={() => sortBy("modified")}>
+            {t("columnModified")}
+            {sortKey === "modified" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+          </button>
+        </span>
+        <span className="meta meta-date">{t("columnLastOpened")}</span>
+      </div>
+    );
+  }
+
+  function renderPreviewTitle(entry: DirEntryInfo, fullscreen = false) {
+    const canRename = parentPathOf(entry.path) !== null;
+    const baseClass = fullscreen ? "preview-fullscreen-title" : "preview-title";
+    return (
+      <div className={`${baseClass}-wrap`}>
+        <h3 className={baseClass} title={entry.name}>
+          {entry.name}
+        </h3>
+        {canRename && (
+          <button
+            type="button"
+            className={`${baseClass}-rename-btn`}
+            title={t("rename")}
+            aria-label={t("rename")}
+            onClick={(e) => {
+              e.stopPropagation();
+              setRenameFileDialog({ entry, name: entry.name });
+            }}
+          >
+            ✎
+          </button>
+        )}
+      </div>
+    );
+  }
+
   function renderSelectedPreview() {
     if (!selectedFile) return null;
 
     if (selectedFile.is_dir) {
       return (
         <>
-          <h3>{selectedFile.name}</h3>
+          {renderPreviewTitle(selectedFile)}
           {directorySummaryLoading && <p className="hint">{t("folderSummaryLoading")}</p>}
           {directorySummaryError && (
             <p className="error">
@@ -2250,6 +2375,7 @@ function ExplorerTab({
     if (pdfPreviewUrl) {
       return (
         <div className="preview-pane">
+          {renderPreviewTitle(selectedFile)}
           <embed
             className="pdf-preview"
             src={`${pdfPreviewUrl}#toolbar=1&navpanes=0`}
@@ -2262,7 +2388,7 @@ function ExplorerTab({
     if (audioPreviewUrl) {
       return (
         <>
-          <h3>{selectedFile.name}</h3>
+          {renderPreviewTitle(selectedFile)}
           {!previewFullscreen && (
             <audio className="audio-preview" controls src={audioPreviewUrl} />
           )}
@@ -2273,7 +2399,7 @@ function ExplorerTab({
     if (videoPreviewUrl) {
       return (
         <>
-          <h3>{selectedFile.name}</h3>
+          {renderPreviewTitle(selectedFile)}
           {!previewFullscreen && (
             <video className="video-preview" controls src={videoPreviewUrl} />
           )}
@@ -2284,7 +2410,7 @@ function ExplorerTab({
     if (imagePreviewUrl) {
       return (
         <>
-          <h3>{selectedFile.name}</h3>
+          {renderPreviewTitle(selectedFile)}
           <img className="image-preview" src={imagePreviewUrl} alt={selectedFile.name} />
         </>
       );
@@ -2293,7 +2419,7 @@ function ExplorerTab({
     if (fileContent === null) {
       return (
         <>
-          <h3>{selectedFile.name}</h3>
+          {renderPreviewTitle(selectedFile)}
           <p className="hint">{t("noPreviewHint")}</p>
           {!canPreviewEntry(selectedFile) && (
             <button
@@ -2314,7 +2440,7 @@ function ExplorerTab({
     if (isMarkdown) {
       return (
         <>
-          <h3>{selectedFile.name}</h3>
+          {renderPreviewTitle(selectedFile)}
           <div className="text-edit-toolbar">
             <div className="md-view-toggle">
               <button
@@ -2369,7 +2495,7 @@ function ExplorerTab({
 
     return (
       <>
-        <h3>{selectedFile.name}</h3>
+        {renderPreviewTitle(selectedFile)}
         <div className="text-edit-toolbar">
           <button
             type="button"
@@ -2705,6 +2831,8 @@ function ExplorerTab({
               placeholder={t("searchPlaceholder")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.currentTarget.value)}
+              disabled={fileOpen}
+              title={fileOpen ? t("searchDisabledHint") : undefined}
             />
 
             <button
@@ -2807,33 +2935,7 @@ function ExplorerTab({
             ]);
           }}
         >
-          {viewMode === "list" && (
-            <div className="file-list-header tree-entry-row">
-              <span className="tree-toggle-spacer" />
-              <span className="icon" aria-hidden="true" />
-              <span className="name">
-                <button className="column-sort" onClick={() => sortBy("name")}>
-                  {t("columnName")}
-                  {sortKey === "name" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
-                </button>
-              </span>
-              <span className="meta meta-pages">{t("columnPages")}</span>
-              <span className="meta meta-duration">{t("columnDuration")}</span>
-              <span className="meta meta-size">
-                <button className="column-sort" onClick={() => sortBy("size")}>
-                  {t("columnSize")}
-                  {sortKey === "size" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
-                </button>
-              </span>
-              <span className="meta meta-date">
-                <button className="column-sort" onClick={() => sortBy("modified")}>
-                  {t("columnModified")}
-                  {sortKey === "modified" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
-                </button>
-              </span>
-              <span className="meta meta-date">{t("columnLastOpened")}</span>
-            </div>
-          )}
+          {viewMode === "list" && renderFileListHeader()}
           {renderFileListContents()}
         </div>
       </div>
@@ -2855,24 +2957,61 @@ function ExplorerTab({
       )}
 
       {previewFullscreen && (
-        <div className={panelResizing ? "preview-fullscreen resizing" : "preview-fullscreen"}>
-          <button
-            className="overlay-close preview-fullscreen-close"
-            onClick={() => setPreviewFullscreen(false)}
-            aria-label={t("closeFullscreen")}
-          >
-            ×
-          </button>
-          <div className="preview-fullscreen-content">{renderFullscreenContent()}</div>
+        <div
+          className={[
+            "preview-fullscreen",
+            `list-${fullscreenListSide}`,
+            panelResizing ? "resizing" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          <div className="preview-fullscreen-content">
+            <div className="preview-fullscreen-topbar">
+              <button
+                className="overlay-close preview-fullscreen-close"
+                onClick={() => setPreviewFullscreen(false)}
+                aria-label={t("closeFullscreen")}
+              >
+                ×
+              </button>
+              <button
+                className="preview-fullscreen-side-toggle"
+                onClick={() =>
+                  setFullscreenListSide((side) => (side === "right" ? "left" : "right"))
+                }
+                title={t("toggleListSide")}
+                aria-label={t("toggleListSide")}
+              >
+                ⇄
+              </button>
+              {selectedFile && renderPreviewTitle(selectedFile, true)}
+            </div>
+            {renderFullscreenContent()}
+          </div>
           <div className="preview-fullscreen-filelist" style={{ width: fullscreenPanelWidth }}>
-            <div
-              className="preview-fullscreen-resize-handle"
-              onPointerDown={handlePanelResizeStart}
-              onPointerMove={handlePanelResizeMove}
-              onPointerUp={handlePanelResizeEnd}
-              onPointerCancel={handlePanelResizeEnd}
-            />
-            <div className="file-list view-list">{renderFileListContents()}</div>
+            {fullscreenListSide === "right" && (
+              <div
+                className="preview-fullscreen-resize-handle"
+                onPointerDown={handlePanelResizeStart}
+                onPointerMove={handlePanelResizeMove}
+                onPointerUp={handlePanelResizeEnd}
+                onPointerCancel={handlePanelResizeEnd}
+              />
+            )}
+            <div className="file-list view-list">
+              {renderFileListHeader()}
+              {renderFileListContents()}
+            </div>
+            {fullscreenListSide === "left" && (
+              <div
+                className="preview-fullscreen-resize-handle"
+                onPointerDown={handlePanelResizeStart}
+                onPointerMove={handlePanelResizeMove}
+                onPointerUp={handlePanelResizeEnd}
+                onPointerCancel={handlePanelResizeEnd}
+              />
+            )}
           </div>
         </div>
       )}
@@ -3024,6 +3163,48 @@ function ExplorerTab({
                 disabled={!extractDialog.name.trim()}
               >
                 {t("extractHere")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renameFileDialog && (
+        <div className="modal-backdrop">
+          <div className="bulk-rename-modal archive-modal">
+            <h3>{t("rename")}</h3>
+            <label className="control archive-control">
+              <span className="control-label">{t("newNameLabel")}</span>
+              <input
+                autoFocus
+                type="text"
+                value={renameFileDialog.name}
+                onFocus={(e) => {
+                  const { entry } = renameFileDialog;
+                  const dot = entry.name.lastIndexOf(".");
+                  if (!entry.is_dir && dot > 0) {
+                    e.currentTarget.setSelectionRange(0, dot);
+                  } else {
+                    e.currentTarget.select();
+                  }
+                }}
+                onChange={(e) => {
+                  const value = e.currentTarget.value;
+                  setRenameFileDialog((prev) => (prev ? { ...prev, name: value } : prev));
+                }}
+              />
+            </label>
+            <div className="resume-prompt-actions">
+              <button type="button" onClick={cancelFileRenameDialog}>
+                {t("no")}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void confirmFileRename()}
+                disabled={!renameFileDialog.name.trim()}
+              >
+                {t("rename")}
               </button>
             </div>
           </div>

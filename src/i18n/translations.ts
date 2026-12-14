@@ -70,6 +70,7 @@ export const translations = {
     viewFile: "Visualizar",
     openExternally: "Abrir no aplicativo padrão",
     closeFullscreen: "Fechar tela cheia",
+    toggleListSide: "Alternar lado da listagem",
     colorRed: "Vermelho",
     colorYellow: "Amarelo",
     colorGreen: "Verde",
@@ -86,6 +87,7 @@ export const translations = {
     mdPreviewOnly: "Visualizar",
     rename: "Renomear",
     renameMultiple: "Renomear vários",
+    newNameLabel: "Novo nome",
     bulkRenameBaseName: "Padrão do nome",
     bulkRenameStartNumber: "Começar em",
     bulkRenameReset: "Restaurar padrão",
@@ -125,6 +127,7 @@ export const translations = {
     compressionLevelLabel: "Compactação",
     compressionDeflate: "Padrão",
     compressionStore: "Sem compactação (mais rápido)",
+    searchDisabledHint: "Feche o arquivo aberto para pesquisar",
   },
   en: {
     chooseFolder: "Choose folder",
@@ -195,6 +198,7 @@ export const translations = {
     viewFile: "View",
     openExternally: "Open with default app",
     closeFullscreen: "Close fullscreen",
+    toggleListSide: "Switch list side",
     colorRed: "Red",
     colorYellow: "Yellow",
     colorGreen: "Green",
@@ -211,6 +215,7 @@ export const translations = {
     mdPreviewOnly: "Preview",
     rename: "Rename",
     renameMultiple: "Rename multiple",
+    newNameLabel: "New name",
     bulkRenameBaseName: "Name pattern",
     bulkRenameStartNumber: "Start at",
     bulkRenameReset: "Reset to pattern",
@@ -250,6 +255,7 @@ export const translations = {
     compressionLevelLabel: "Compression",
     compressionDeflate: "Standard",
     compressionStore: "No compression (faster)",
+    searchDisabledHint: "Close the open file to search",
   },
 } satisfies Record<Language, Record<string, string>>;
 
