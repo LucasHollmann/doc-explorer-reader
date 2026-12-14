@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "doc-explorer-reader"
-version = "1.0.3"
+version = "1.0.5"
 dependencies = [
  "flate2",
  "lopdf",
