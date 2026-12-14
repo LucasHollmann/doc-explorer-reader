@@ -131,6 +131,121 @@ async fn copy_path(source: String, destination: String) -> Result<(), String> {
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn pdf_page_count(path: String) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let document = lopdf::Document::load(&path).map_err(|error| error.to_string())?;
+        Ok(document.get_pages().len() as u32)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn compress_paths(
+    sources: Vec<String>,
+    destination: String,
+    method: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let compression_method = match method.as_str() {
+            "store" => zip::CompressionMethod::Stored,
+            _ => zip::CompressionMethod::Deflated,
+        };
+        let file = fs::File::create(&destination).map_err(|error| error.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default().compression_method(compression_method);
+
+        for source in &sources {
+            let source_path = PathBuf::from(source);
+            let parent = source_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(""));
+            let metadata = fs::symlink_metadata(&source_path).map_err(|error| error.to_string())?;
+
+            if metadata.is_dir() {
+                for entry in walkdir::WalkDir::new(&source_path) {
+                    let entry = entry.map_err(|error| error.to_string())?;
+                    let path = entry.path();
+                    let relative = path.strip_prefix(parent).map_err(|error| error.to_string())?;
+                    let name = relative.to_string_lossy().replace('\\', "/");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if entry.file_type().is_dir() {
+                        zip.add_directory(format!("{name}/"), options)
+                            .map_err(|error| error.to_string())?;
+                    } else if entry.file_type().is_file() {
+                        zip.start_file(name, options)
+                            .map_err(|error| error.to_string())?;
+                        let mut source_file = fs::File::open(path).map_err(|error| error.to_string())?;
+                        std::io::copy(&mut source_file, &mut zip).map_err(|error| error.to_string())?;
+                    }
+                }
+            } else {
+                let name = source_path
+                    .file_name()
+                    .ok_or_else(|| "Invalid file name.".to_string())?
+                    .to_string_lossy()
+                    .into_owned();
+                zip.start_file(name, options)
+                    .map_err(|error| error.to_string())?;
+                let mut source_file = fs::File::open(&source_path).map_err(|error| error.to_string())?;
+                std::io::copy(&mut source_file, &mut zip).map_err(|error| error.to_string())?;
+            }
+        }
+
+        zip.finish().map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn extract_archive(source: String, destination: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let lower = source.to_lowercase();
+        fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
+
+        if lower.ends_with(".zip") {
+            let file = fs::File::open(&source).map_err(|error| error.to_string())?;
+            let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
+            archive
+                .extract(&destination)
+                .map_err(|error| error.to_string())?;
+        } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+            let file = fs::File::open(&source).map_err(|error| error.to_string())?;
+            let decoder = flate2::read::GzDecoder::new(file);
+            let mut archive = tar::Archive::new(decoder);
+            archive
+                .unpack(&destination)
+                .map_err(|error| error.to_string())?;
+        } else if lower.ends_with(".tar") {
+            let file = fs::File::open(&source).map_err(|error| error.to_string())?;
+            let mut archive = tar::Archive::new(file);
+            archive
+                .unpack(&destination)
+                .map_err(|error| error.to_string())?;
+        } else if lower.ends_with(".gz") {
+            let file = fs::File::open(&source).map_err(|error| error.to_string())?;
+            let mut decoder = flate2::read::GzDecoder::new(file);
+            let stem = std::path::Path::new(&source)
+                .file_stem()
+                .ok_or_else(|| "Invalid file name.".to_string())?;
+            let out_path = std::path::Path::new(&destination).join(stem);
+            let mut out_file = fs::File::create(out_path).map_err(|error| error.to_string())?;
+            std::io::copy(&mut decoder, &mut out_file).map_err(|error| error.to_string())?;
+        } else {
+            return Err("Unsupported archive format.".to_string());
+        }
+
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -141,7 +256,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_directory,
             directory_summary,
-            copy_path
+            copy_path,
+            pdf_page_count,
+            compress_paths,
+            extract_archive
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

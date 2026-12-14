@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -168,6 +169,30 @@ function isMarkdownExtension(ext: string): boolean {
   return ext === "md" || ext === "markdown";
 }
 
+const EXTRACTABLE_SUFFIXES = [".tar.gz", ".tgz", ".tar", ".zip", ".gz"];
+
+function extractableSuffixFor(name: string): string | null {
+  const lower = name.toLowerCase();
+  for (const suffix of EXTRACTABLE_SUFFIXES) {
+    if (lower.endsWith(suffix)) return suffix;
+  }
+  return null;
+}
+
+function canExtractEntry(entry: DirEntryInfo): boolean {
+  return !entry.is_dir && extractableSuffixFor(entry.name) !== null;
+}
+
+function archiveBaseName(name: string): string {
+  const suffix = extractableSuffixFor(name);
+  return suffix ? name.slice(0, name.length - suffix.length) : name;
+}
+
+function stripExtension(name: string): string {
+  const idx = name.lastIndexOf(".");
+  return idx > 0 ? name.slice(0, idx) : name;
+}
+
 type PreviewKind = "pdf" | "audio" | "video" | "image" | "text" | null;
 
 function previewKindFor(entry: DirEntryInfo): PreviewKind {
@@ -184,6 +209,92 @@ function previewKindFor(entry: DirEntryInfo): PreviewKind {
 
 function canPreviewEntry(entry: DirEntryInfo): boolean {
   return previewKindFor(entry) !== null;
+}
+
+type ValueRange = { min: number; max: number };
+
+function colorForValue(
+  value: number,
+  range: ValueRange | null,
+  options?: { saturation?: number; lightness?: number },
+): string | undefined {
+  if (!range || range.max <= range.min) return undefined;
+  const fraction = (value - range.min) / (range.max - range.min);
+  const hue = 140 - 140 * fraction;
+  const saturation = options?.saturation ?? 45;
+  const lightness = options?.lightness ?? 56;
+  return `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+}
+
+const DATE_COLOR_OPTIONS = { saturation: 25, lightness: 54 };
+
+function EntryMetaInfo({
+  entry,
+  pageCount,
+  duration,
+  pageRange,
+  durationRange,
+  onPageCount,
+  onDuration,
+}: {
+  entry: DirEntryInfo;
+  pageCount?: number;
+  duration?: number;
+  pageRange: ValueRange | null;
+  durationRange: ValueRange | null;
+  onPageCount: (path: string, count: number) => void;
+  onDuration: (path: string, seconds: number) => void;
+}) {
+  useEffect(() => {
+    if (entry.is_dir) return undefined;
+    const ext = extensionOf(entry.name);
+    const category = categoryOf(false, ext);
+    let cancelled = false;
+
+    if (ext === "pdf") {
+      if (pageCount !== undefined) return undefined;
+      invoke<number>("pdf_page_count", { path: entry.path })
+        .then((count) => {
+          if (!cancelled) onPageCount(entry.path, count);
+        })
+        .catch(() => {
+          /* page count unavailable */
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (category === "audio" || category === "video") {
+      if (duration !== undefined) return undefined;
+      const mediaEl = document.createElement(category === "audio" ? "audio" : "video");
+      mediaEl.preload = "metadata";
+      mediaEl.src = convertFileSrc(entry.path);
+      mediaEl.onloadedmetadata = () => {
+        if (!cancelled) onDuration(entry.path, mediaEl.duration);
+      };
+      return () => {
+        cancelled = true;
+        mediaEl.src = "";
+      };
+    }
+
+    return undefined;
+  }, [entry.path, entry.is_dir, entry.name, pageCount, duration, onPageCount, onDuration]);
+
+  const pageColor = pageCount !== undefined ? colorForValue(pageCount, pageRange) : undefined;
+  const durationColor = duration !== undefined ? colorForValue(duration, durationRange) : undefined;
+
+  return (
+    <>
+      <span className="meta meta-pages" style={pageColor ? { color: pageColor } : undefined}>
+        {pageCount !== undefined ? String(pageCount) : ""}
+      </span>
+      <span className="meta meta-duration" style={durationColor ? { color: durationColor } : undefined}>
+        {duration !== undefined ? formatSeconds(duration) : ""}
+      </span>
+    </>
+  );
 }
 
 function basenameOf(path: string): string {
@@ -240,6 +351,21 @@ type UndoAction =
   | { type: "copy"; paths: string[] };
 
 type BulkRenameMode = "pattern" | "advanced";
+
+type CompressionMethod = "deflate" | "store";
+
+type CompressDialogState = {
+  paths: string[];
+  name: string;
+  destinationDir: string;
+  method: CompressionMethod;
+};
+
+type ExtractDialogState = {
+  entry: DirEntryInfo;
+  name: string;
+  destinationDir: string;
+};
 
 type BulkRemoveOp = { id: string; type: "remove"; from: number; to: number };
 type BulkInsertOp = { id: string; type: "insert"; at: number; text: string };
@@ -373,6 +499,8 @@ function ExplorerTab({
   const [entryRenameValue, setEntryRenameValue] = useState("");
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ paths: string[] } | null>(null);
+  const [compressDialog, setCompressDialog] = useState<CompressDialogState | null>(null);
+  const [extractDialog, setExtractDialog] = useState<ExtractDialogState | null>(null);
   const [bulkRenameEntries, setBulkRenameEntries] = useState<DirEntryInfo[] | null>(null);
   const [bulkMode, setBulkMode] = useState<BulkRenameMode>("pattern");
   const [bulkPattern, setBulkPattern] = useState("");
@@ -381,6 +509,15 @@ function ExplorerTab({
   const [bulkOverrides, setBulkOverrides] = useState<Record<string, string>>({});
   const [bulkSaving, setBulkSaving] = useState(false);
   const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
+  const [pdfPageCounts, setPdfPageCounts] = useState<Record<string, number>>({});
+  const [mediaDurations, setMediaDurations] = useState<Record<string, number>>({});
+
+  const handlePageCount = useCallback((path: string, count: number) => {
+    setPdfPageCounts((prev) => (prev[path] === count ? prev : { ...prev, [path]: count }));
+  }, []);
+  const handleDuration = useCallback((path: string, seconds: number) => {
+    setMediaDurations((prev) => (prev[path] === seconds ? prev : { ...prev, [path]: seconds }));
+  }, []);
 
   useEffect(() => writeStorage("viewMode", viewMode), [viewMode]);
   useEffect(() => writeStorage("sortKey", sortKey), [sortKey]);
@@ -503,6 +640,7 @@ function ExplorerTab({
         onClick: () => toggleDirectoryTree(entry.path),
       },
     ];
+    items.push({ label: t("compress"), onClick: () => openCompressDialog(colorPaths) });
     if (colorPaths.length === 1 && parentPath) {
       items.push({ label: t("rename"), onClick: () => startRenaming(entry) });
     } else if (colorPaths.length > 1) {
@@ -540,6 +678,10 @@ function ExplorerTab({
         onClick: () => onOpenInNewTab(parentPath ?? currentPath ?? "", entry.path),
       });
     }
+    if (colorPaths.length === 1 && canExtractEntry(entry)) {
+      items.push({ label: t("extractHere"), onClick: () => openExtractDialog(entry) });
+    }
+    items.push({ label: t("compress"), onClick: () => openCompressDialog(colorPaths) });
     if (colorPaths.length === 1 && parentPath) {
       items.push({ label: t("rename"), onClick: () => startRenaming(entry) });
     } else if (colorPaths.length > 1) {
@@ -664,6 +806,44 @@ function ExplorerTab({
     [groupBy, groupedEntries, processedEntries],
   );
 
+  const sizeRange = useMemo<ValueRange | null>(() => {
+    const sizes = processedEntries.filter((entry) => !entry.is_dir).map((entry) => entry.size);
+    if (sizes.length === 0) return null;
+    return { min: Math.min(...sizes), max: Math.max(...sizes) };
+  }, [processedEntries]);
+
+  const pageRange = useMemo<ValueRange | null>(() => {
+    const values = processedEntries
+      .map((entry) => pdfPageCounts[entry.path])
+      .filter((value): value is number => value !== undefined);
+    if (values.length === 0) return null;
+    return { min: Math.min(...values), max: Math.max(...values) };
+  }, [processedEntries, pdfPageCounts]);
+
+  const durationRange = useMemo<ValueRange | null>(() => {
+    const values = processedEntries
+      .map((entry) => mediaDurations[entry.path])
+      .filter((value): value is number => value !== undefined);
+    if (values.length === 0) return null;
+    return { min: Math.min(...values), max: Math.max(...values) };
+  }, [processedEntries, mediaDurations]);
+
+  const modifiedRange = useMemo<ValueRange | null>(() => {
+    const values = processedEntries
+      .map((entry) => entry.modified)
+      .filter((value): value is number => value !== null);
+    if (values.length === 0) return null;
+    return { min: Math.min(...values), max: Math.max(...values) };
+  }, [processedEntries]);
+
+  const lastOpenedRange = useMemo<ValueRange | null>(() => {
+    const values = processedEntries
+      .map((entry) => getLastOpened(entry.path))
+      .filter((value): value is number => value !== null);
+    if (values.length === 0) return null;
+    return { min: Math.min(...values), max: Math.max(...values) };
+  }, [processedEntries]);
+
   useEffect(() => {
     if (!error) return;
     const timer = setTimeout(() => setError(null), 3000);
@@ -684,6 +864,38 @@ function ExplorerTab({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [deleteConfirmation]);
+
+  useEffect(() => {
+    if (!compressDialog) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void confirmCompress();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        setCompressDialog(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compressDialog]);
+
+  useEffect(() => {
+    if (!extractDialog) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void confirmExtract();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        setExtractDialog(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extractDialog]);
 
   useEffect(() => {
     if (!bulkRenameEntries) return;
@@ -756,6 +968,8 @@ function ExplorerTab({
         !e.altKey &&
         !bulkRenameEntries &&
         !deleteConfirmation &&
+        !compressDialog &&
+        !extractDialog &&
         currentPath &&
         /^[a-zA-Z0-9]$/.test(e.key)
       ) {
@@ -775,6 +989,8 @@ function ExplorerTab({
     undoStack,
     bulkRenameEntries,
     deleteConfirmation,
+    compressDialog,
+    extractDialog,
   ]);
 
   async function loadDirectory(
@@ -1400,6 +1616,62 @@ function ExplorerTab({
     return candidate;
   }
 
+  function openCompressDialog(paths: string[]) {
+    if (!currentPath || paths.length === 0) return;
+    let baseName: string;
+    if (paths.length === 1) {
+      const target = flatOrder.find((item) => item.path === paths[0]);
+      const rawName = target ? target.name : basenameOf(paths[0]);
+      baseName = target && !target.is_dir ? stripExtension(rawName) : rawName;
+    } else {
+      baseName = t("newArchiveBaseName");
+    }
+    const name = uniqueNameFor(baseName, ".zip");
+    setCompressDialog({ paths, name, destinationDir: currentPath, method: "deflate" });
+  }
+
+  async function confirmCompress() {
+    if (!compressDialog) return;
+    const { paths, destinationDir, method } = compressDialog;
+    const trimmed = compressDialog.name.trim();
+    if (!trimmed) return;
+    const finalName = trimmed.toLowerCase().endsWith(".zip") ? trimmed : `${trimmed}.zip`;
+    const destination = joinPath(destinationDir, finalName);
+    setCompressDialog(null);
+    try {
+      await invoke("compress_paths", { sources: paths, destination, method });
+      if (destinationDir === currentPath) refreshAllVisibleDirectories();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function openExtractDialog(entry: DirEntryInfo) {
+    if (!currentPath) return;
+    const name = uniqueNameFor(archiveBaseName(entry.name), "");
+    setExtractDialog({ entry, name, destinationDir: currentPath });
+  }
+
+  async function confirmExtract() {
+    if (!extractDialog) return;
+    const { entry, destinationDir } = extractDialog;
+    const trimmed = extractDialog.name.trim();
+    if (!trimmed) return;
+    const destination = joinPath(destinationDir, trimmed);
+    setExtractDialog(null);
+    try {
+      await invoke("extract_archive", { source: entry.path, destination });
+      if (destinationDir === currentPath) refreshAllVisibleDirectories();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function browseForArchiveDestination(): Promise<string | null> {
+    const selected = await openDialog({ directory: true, multiple: false });
+    return typeof selected === "string" ? selected : null;
+  }
+
   async function openFilesExternally(paths: string[]) {
     for (const path of paths) {
       try {
@@ -1721,6 +1993,8 @@ function ExplorerTab({
             <span className="name">..</span>
             {viewMode === "list" && (
               <>
+                <span className="meta meta-pages" />
+                <span className="meta meta-duration" />
                 <span className="meta meta-size" />
                 <span className="meta meta-date" />
                 <span className="meta meta-date" />
@@ -1764,6 +2038,16 @@ function ExplorerTab({
     const blockView = viewMode === "block";
     const colorHex = colorHexFor(fileColors[entry.path]);
     const isRenaming = renamingPath === entry.path;
+    const sizeColor = !entry.is_dir ? colorForValue(entry.size, sizeRange) : undefined;
+    const modifiedColor =
+      entry.modified !== null
+        ? colorForValue(entry.modified, modifiedRange, DATE_COLOR_OPTIONS)
+        : undefined;
+    const lastOpenedValue = getLastOpened(entry.path);
+    const lastOpenedColor =
+      lastOpenedValue !== null
+        ? colorForValue(lastOpenedValue, lastOpenedRange, DATE_COLOR_OPTIONS)
+        : undefined;
     return (
       <li
         className={`tree-node${blockView && depth === 0 && entry.is_dir && expanded ? " expanded-tree-node" : ""}`}
@@ -1895,9 +2179,24 @@ function ExplorerTab({
           )}
           {viewMode === "list" && (
             <>
-              <span className="meta meta-size">{!entry.is_dir ? formatSize(entry.size) : ""}</span>
-              <span className="meta meta-date">{formatDate(entry.modified)}</span>
-              <span className="meta meta-date">{formatDate(getLastOpened(entry.path))}</span>
+              <EntryMetaInfo
+                entry={entry}
+                pageCount={pdfPageCounts[entry.path]}
+                duration={mediaDurations[entry.path]}
+                pageRange={pageRange}
+                durationRange={durationRange}
+                onPageCount={handlePageCount}
+                onDuration={handleDuration}
+              />
+              <span className="meta meta-size" style={sizeColor ? { color: sizeColor } : undefined}>
+                {!entry.is_dir ? formatSize(entry.size) : ""}
+              </span>
+              <span className="meta meta-date" style={modifiedColor ? { color: modifiedColor } : undefined}>
+                {formatDate(entry.modified)}
+              </span>
+              <span className="meta meta-date" style={lastOpenedColor ? { color: lastOpenedColor } : undefined}>
+                {formatDate(lastOpenedValue)}
+              </span>
             </>
           )}
         </div>
@@ -2518,6 +2817,8 @@ function ExplorerTab({
                   {sortKey === "name" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
                 </button>
               </span>
+              <span className="meta meta-pages">{t("columnPages")}</span>
+              <span className="meta meta-duration">{t("columnDuration")}</span>
               <span className="meta meta-size">
                 <button className="column-sort" onClick={() => sortBy("size")}>
                   {t("columnSize")}
@@ -2612,6 +2913,117 @@ function ExplorerTab({
               </button>
               <button type="button" className="primary" onClick={() => void confirmDelete()}>
                 {t("delete")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {compressDialog && (
+        <div className="modal-backdrop">
+          <div className="bulk-rename-modal archive-modal">
+            <h3>{t("compress")}</h3>
+            <label className="control archive-control">
+              <span className="control-label">{t("archiveNameLabel")}</span>
+              <input
+                autoFocus
+                type="text"
+                value={compressDialog.name}
+                onChange={(e) => {
+                  const value = e.currentTarget.value;
+                  setCompressDialog((prev) => (prev ? { ...prev, name: value } : prev));
+                }}
+              />
+            </label>
+            <label className="control archive-control">
+              <span className="control-label">{t("destinationLabel")}</span>
+              <div className="archive-destination-row">
+                <input type="text" value={compressDialog.destinationDir} readOnly />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void browseForArchiveDestination().then((dir) => {
+                      if (dir) setCompressDialog((prev) => (prev ? { ...prev, destinationDir: dir } : prev));
+                    })
+                  }
+                >
+                  {t("browse")}
+                </button>
+              </div>
+            </label>
+            <label className="control archive-control">
+              <span className="control-label">{t("compressionLevelLabel")}</span>
+              <select
+                value={compressDialog.method}
+                onChange={(e) => {
+                  const value = e.currentTarget.value as CompressionMethod;
+                  setCompressDialog((prev) => (prev ? { ...prev, method: value } : prev));
+                }}
+              >
+                <option value="deflate">{t("compressionDeflate")}</option>
+                <option value="store">{t("compressionStore")}</option>
+              </select>
+            </label>
+            <div className="resume-prompt-actions">
+              <button type="button" onClick={() => setCompressDialog(null)}>
+                {t("no")}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void confirmCompress()}
+                disabled={!compressDialog.name.trim()}
+              >
+                {t("compress")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {extractDialog && (
+        <div className="modal-backdrop">
+          <div className="bulk-rename-modal archive-modal">
+            <h3>{t("extractHere")}</h3>
+            <label className="control archive-control">
+              <span className="control-label">{t("folderNameLabel")}</span>
+              <input
+                autoFocus
+                type="text"
+                value={extractDialog.name}
+                onChange={(e) => {
+                  const value = e.currentTarget.value;
+                  setExtractDialog((prev) => (prev ? { ...prev, name: value } : prev));
+                }}
+              />
+            </label>
+            <label className="control archive-control">
+              <span className="control-label">{t("destinationLabel")}</span>
+              <div className="archive-destination-row">
+                <input type="text" value={extractDialog.destinationDir} readOnly />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void browseForArchiveDestination().then((dir) => {
+                      if (dir) setExtractDialog((prev) => (prev ? { ...prev, destinationDir: dir } : prev));
+                    })
+                  }
+                >
+                  {t("browse")}
+                </button>
+              </div>
+            </label>
+            <div className="resume-prompt-actions">
+              <button type="button" onClick={() => setExtractDialog(null)}>
+                {t("no")}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void confirmExtract()}
+                disabled={!extractDialog.name.trim()}
+              >
+                {t("extractHere")}
               </button>
             </div>
           </div>

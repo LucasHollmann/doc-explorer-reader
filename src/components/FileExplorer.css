@@ -586,6 +586,16 @@
   text-align: right;
 }
 
+.file-list .meta-pages {
+  width: 50px;
+  text-align: right;
+}
+
+.file-list .meta-duration {
+  width: 55px;
+  text-align: right;
+}
+
 .file-list .meta-date {
   width: 140px;
 }
@@ -1252,6 +1262,45 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 1rem;
+}
+
+.archive-modal {
+  width: min(440px, 92vw);
+}
+
+.archive-control {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+}
+
+.archive-control input,
+.archive-control select {
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.archive-destination-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.archive-destination-row input {
+  flex: 1;
+}
+
+.archive-destination-row button {
+  padding: 0.4rem 0.75rem;
+  cursor: pointer;
+  background: var(--hover-bg);
+  color: var(--text);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
 }
 
 .bulk-rename-pattern input[type="text"] {
