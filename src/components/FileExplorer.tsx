@@ -215,6 +215,20 @@ function canPreviewEntry(entry: DirEntryInfo): boolean {
 
 type ValueRange = { min: number; max: number };
 
+type ColumnColorKey = "pages" | "duration" | "size" | "modified" | "lastOpened";
+
+type ColumnColoringState = Record<ColumnColorKey, boolean>;
+
+const DEFAULT_COLUMN_COLORING: ColumnColoringState = {
+  pages: false,
+  duration: false,
+  size: false,
+  modified: false,
+  lastOpened: false,
+};
+
+const VALUE_COLOR_HUE = 210;
+
 function colorForValue(
   value: number,
   range: ValueRange | null,
@@ -222,13 +236,15 @@ function colorForValue(
 ): string | undefined {
   if (!range || range.max <= range.min) return undefined;
   const fraction = (value - range.min) / (range.max - range.min);
-  const hue = 140 - 140 * fraction;
-  const saturation = options?.saturation ?? 45;
-  const lightness = options?.lightness ?? 56;
-  return `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+  const eased = Math.pow(fraction, 0.6);
+  const maxSaturation = options?.saturation ?? 90;
+  const saturation = maxSaturation * eased;
+  const baseLightness = options?.lightness ?? 55;
+  const lightness = baseLightness + 10 * eased;
+  return `hsl(${VALUE_COLOR_HUE}, ${saturation}%, ${lightness}%)`;
 }
 
-const DATE_COLOR_OPTIONS = { saturation: 25, lightness: 54 };
+const DATE_COLOR_OPTIONS = { saturation: 75, lightness: 52 };
 
 function EntryMetaInfo({
   entry,
@@ -496,6 +512,9 @@ function ExplorerTab({
   const [groupBy, setGroupBy] = useState<GroupBy>(() =>
     readEnumPreference("groupBy", GROUP_BYS, "none"),
   );
+  const [columnColoring, setColumnColoring] = useState<ColumnColoringState>(() =>
+    readStorage("columnColoring", DEFAULT_COLUMN_COLORING),
+  );
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [openGroupIds, setOpenGroupIds] = useState<Set<string>>(() => new Set());
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -534,6 +553,7 @@ function ExplorerTab({
   useEffect(() => writeStorage("viewMode", viewMode), [viewMode]);
   useEffect(() => writeStorage("sortKey", sortKey), [sortKey]);
   useEffect(() => writeStorage("sortDir", sortDir), [sortDir]);
+  useEffect(() => writeStorage("columnColoring", columnColoring), [columnColoring]);
   useEffect(
     () => writeStorage("fullscreenListSide", fullscreenListSide),
     [fullscreenListSide],
@@ -2106,14 +2126,15 @@ function ExplorerTab({
     const blockView = viewMode === "block";
     const colorHex = colorHexFor(fileColors[entry.path]);
     const isRenaming = renamingPath === entry.path;
-    const sizeColor = !entry.is_dir ? colorForValue(entry.size, sizeRange) : undefined;
+    const sizeColor =
+      columnColoring.size && !entry.is_dir ? colorForValue(entry.size, sizeRange) : undefined;
     const modifiedColor =
-      entry.modified !== null
+      columnColoring.modified && entry.modified !== null
         ? colorForValue(entry.modified, modifiedRange, DATE_COLOR_OPTIONS)
         : undefined;
     const lastOpenedValue = getLastOpened(entry.path);
     const lastOpenedColor =
-      lastOpenedValue !== null
+      columnColoring.lastOpened && lastOpenedValue !== null
         ? colorForValue(lastOpenedValue, lastOpenedRange, DATE_COLOR_OPTIONS)
         : undefined;
     return (
@@ -2252,8 +2273,8 @@ function ExplorerTab({
                 entry={entry}
                 pageCount={pdfPageCounts[entry.path]}
                 duration={mediaDurations[entry.path]}
-                pageRange={pageRange}
-                durationRange={durationRange}
+                pageRange={columnColoring.pages ? pageRange : null}
+                durationRange={columnColoring.duration ? durationRange : null}
                 onPageCount={handlePageCount}
                 onDuration={handleDuration}
               />
@@ -2289,6 +2310,23 @@ function ExplorerTab({
     );
   }
 
+  function renderColumnColorToggle(key: ColumnColorKey) {
+    const enabled = columnColoring[key];
+    return (
+      <button
+        type="button"
+        className={`column-color-toggle${enabled ? " active" : ""}`}
+        title={t(enabled ? "columnColoringOn" : "columnColoringOff")}
+        onClick={(e) => {
+          e.stopPropagation();
+          setColumnColoring((prev) => ({ ...prev, [key]: !prev[key] }));
+        }}
+      >
+        ◐
+      </button>
+    );
+  }
+
   function renderFileListHeader() {
     return (
       <div className="file-list-header tree-entry-row">
@@ -2300,21 +2338,32 @@ function ExplorerTab({
             {sortKey === "name" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
           </button>
         </span>
-        <span className="meta meta-pages">{t("columnPages")}</span>
-        <span className="meta meta-duration">{t("columnDuration")}</span>
+        <span className="meta meta-pages">
+          {t("columnPages")}
+          {renderColumnColorToggle("pages")}
+        </span>
+        <span className="meta meta-duration">
+          {t("columnDuration")}
+          {renderColumnColorToggle("duration")}
+        </span>
         <span className="meta meta-size">
           <button className="column-sort" onClick={() => sortBy("size")}>
             {t("columnSize")}
             {sortKey === "size" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
           </button>
+          {renderColumnColorToggle("size")}
         </span>
         <span className="meta meta-date">
           <button className="column-sort" onClick={() => sortBy("modified")}>
             {t("columnModified")}
             {sortKey === "modified" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
           </button>
+          {renderColumnColorToggle("modified")}
         </span>
-        <span className="meta meta-date">{t("columnLastOpened")}</span>
+        <span className="meta meta-date">
+          {t("columnLastOpened")}
+          {renderColumnColorToggle("lastOpened")}
+        </span>
       </div>
     );
   }

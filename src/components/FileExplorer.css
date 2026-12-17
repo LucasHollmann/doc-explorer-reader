@@ -594,22 +594,47 @@
 }
 
 .file-list .meta-size {
-  width: 70px;
+  width: 82px;
   text-align: right;
 }
 
 .file-list .meta-pages {
-  width: 50px;
+  width: 62px;
   text-align: right;
 }
 
 .file-list .meta-duration {
-  width: 55px;
+  width: 68px;
   text-align: right;
 }
 
 .file-list .meta-date {
-  width: 140px;
+  width: 150px;
+}
+
+.column-color-toggle {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 5px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.45;
+  cursor: pointer;
+  font-size: 0;
+  line-height: 0;
+  vertical-align: middle;
+}
+
+.column-color-toggle:hover {
+  opacity: 0.85;
+}
+
+.column-color-toggle.active {
+  background: hsl(210, 85%, 58%);
+  opacity: 1;
 }
 
 .file-list-header {
@@ -623,6 +648,12 @@
   position: sticky;
   top: 0;
   z-index: 1;
+}
+
+.file-list-header .meta,
+.file-list-header .name {
+  white-space: nowrap;
+  overflow: visible;
 }
 
 .file-list .file-list-header:hover {
